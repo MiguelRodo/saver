@@ -1,88 +1,30 @@
-#' @title Save objects as rds without enclosing extra objects
+#' @title Save objects as RDS without enclosing extra calling environments
 #'
 #' @description
-#' Many objects, such as \code{ggplot2::gplot} objects and formulae,
-#' enclose the \href{https://adv-r.hadley.nz/environments.html#execution-environments}{calling environment}.
-#' If such objects are saved using \code{saveRDS},
-#' then the enclosed environments are also saved.
-#' Therefore this may unintentionally save large objects.
-#' This function avoids this by evaluating the function in
-#' the global environment (or a direct child), and objects in
-#' global environments are not saved when enclosed.
-#' The outputted object can then be saved without extra unwanted items.
+#' Objects such as `ggplot2` plots and formulae enclose their calling
+#' environment. Evaluating inside an isolated child of `.GlobalEnv` (or the
+#' nearest package namespace) prevents large unrelated objects from being
+#' serialized alongside the result. Writes are performed atomically via a
+#' temporary file in the destination directory.
 #'
-#' @param fn_or_call function or call.
-#' Function whose output is the `ggplot` object.
-#' @param .data character, call or any other object
-#' (esp. a data frame).
-#' If the data are large and you wish to
-#' save merely a pointer to it, then you can
-#' either provide a \code{character} or a call
-#' that evaluates to a character.
-#' Both will ultimately represent character paths,
-#' that will then be supplied to \code{readRDS},
-#' with the resultant object then provided to the
-#' function/call with the name \code{.data}.
-#' Use a call rather than a character if
-#' you want the path to be correct on
-#' different computers, e.g. by using \code{here::here()}
-#' If \code{.data} is not a character or \code{NULL}, then it will
-#' be attached as is to the environment. If \code{data}
-#' is  \code{NULL},
-#' then will not be attached. Default is \code{NULL}.
-#' @param filename character.
-#' File name of output object.
-#' Note that if it does not end in \code{".rds"}, \code{".rds"} is appended.
-#' @param dir_save character.
-#' Directory to save to.
-#' Default is \code{NULL}, in which case the save directory is
-#' \code{here::here()}.
-#' @param return_obj logical.
-#' If \code{TRUE}, then the output of \code{fn_or_call} is returned.
-#' Default is \code{FALSE}.
-#' @param eval logical.
-#' If \code{FALSE}, then \code{fn_or_call}
-#' is not evaluated even if it is not \code{NULL}.
-#' Default is \code{TRUE}.
-#' @param test logical.
-#' If \code{FALSE} and \code{eval == FALSE}, then
-#' \code{load_rds_eval} is run to see if the
-#' saved object can be used in evaluation without
-#' returning an error. In particular, this is used
-#' to check that everything that should be saved
-#' via \code{...} is saved. Default is \code{FALSE}.
-#' @param  message_size numeric. If \code{test == TRUE},
-#' then a message is printed if the size exceeds \code{warning} in MB.
-#' Default is 1.
-#' Set to 0 to always message the size if \code{test == TRUE}.
-#' @param ... name-value pairs (\code{alist}).
-#' These are passed to code{fn_or_call} as parameter-argument pairs.
+#' @param fn_or_call Function or call to evaluate (or save unevaluated).
+#' @param .data Optional data object, character path to an `.rds` file, or call
+#'   evaluating to a character path to an `.rds` file.
+#' @param .data_nm Character. Name under which `.data` is bound in the
+#'   evaluation environment. Default `".data"`.
+#' @param filename Character. Target file name (`.rds` appended if absent).
+#' @param dir_save Optional character directory path. Created if missing.
+#' @param return_obj Logical. If `TRUE`, return the evaluated (or unevaluated)
+#'   object; otherwise return the normalized path to the saved `.rds` file.
+#' @param eval Logical. If `TRUE` (default), evaluate `fn_or_call` before
+#'   saving; if `FALSE`, save a `saver_uneval` recipe to be evaluated on load.
+#' @param test Logical. If `TRUE`, reload and verify the saved file and warn/
+#'   message if its size exceeds `message_size` MB.
+#' @param message_size Numeric. Size threshold in MB when `test = TRUE`.
+#' @param ... Named arguments bound in the isolated evaluation environment.
 #'
-#' @return If \code{return_obj == FALSE}, then \code{invisible(TRUE)}.
-#' If \code{return_obj == TRUE}, then output type depends on \code{eval}.
-#' If \code{eval == TRUE}, then the output from
-#' evaluating \code{fn_or_call}.
-#' If \code{eval == FALSE}, then
-#' \code{list(fn_or_call = fn_or_call, p_dots = p_dots)}.
-#'
-#' @details
-#' For example, \code{ggplot2::gplot} encloses the
-#' calling environment in two places: the \code{mapping}
-#' and \code{plot_env} list elements.
-#'
-#'
-#' @examples
-#' plot_fn <- function() {
-#'   ggplot(data.frame(x = 1, y = 1), aes(x, y)) +
-#'     geom_point()
-#' }
-#' save_rds(plot_fn,
-#'   "example.rds",
-#'   return_obj = TRUE
-#' )
-#' p <- readRDS("example.rds")
-#' p
-#' pryr::object_size(p)
+#' @return Normalized path to the saved `.rds` file if `return_obj = FALSE`,
+#'   otherwise the saved object.
 #' @export
 save_rds_eval <- function(fn_or_call = NULL,
                           .data = NULL,
@@ -94,194 +36,228 @@ save_rds_eval <- function(fn_or_call = NULL,
                           test = FALSE,
                           message_size = 1,
                           ...) {
-
-  # prep
-  # --------------
-
-  if (missing(filename)) {
-    stop("filename must be supplied to save_rds")
+  if (missing(filename) || !is.character(filename) || length(filename) != 1L || !nzchar(filename)) {
+    stop("`filename` must be a single non-empty character string.", call. = FALSE)
+  }
+  if (!is.character(.data_nm) || length(.data_nm) != 1L || !nzchar(.data_nm)) {
+    stop("`.data_nm` must be a single non-empty character string.", call. = FALSE)
   }
 
-  # set up file name to save to
-  filename <- ifelse(
-    grepl(".rds$", filename),
-    filename,
-    paste0(filename, ".rds")
-  )
-
-  if (!is.null(dir_save)) {
-    if (!dir.exists(dir_save)) {
-      dir.create(dir_save, recursive = TRUE)
-    }
-    filename <- file.path(dir_save, filename)
-  }
-
-  filename <- normalizePath(
-    filename,
-    mustWork = FALSE
-  )
-
-  # capture dots
+  filename <- .resolve_rds_path(filename, dir_save = dir_save, create_dir = TRUE)
   p_dots <- list(...)
 
-  # create environment to
-  # evaluate in (and fn env, if applicable)
   env_eval <- .get_env_eval(
     fn_or_call = fn_or_call,
-    p_dots = p_dots
+    p_dots = p_dots,
+    caller_env = rlang::caller_env()
   )
 
   if (is.function(fn_or_call)) {
     environment(fn_or_call) <- env_eval
   }
 
-  if (!eval) {
-    obj_out <- list(
-      fn_or_call = fn_or_call,
-      .data = .data,
-      .data_nm = .data_nm,
-      env_eval = env_eval
+  if (!isTRUE(eval)) {
+    obj_out <- structure(
+      list(
+        fn_or_call = fn_or_call,
+        .data = .data,
+        .data_nm = .data_nm,
+        env_eval = env_eval
+      ),
+      class = "saver_uneval"
     )
-
-    class(obj_out) <- "saver_uneval"
   } else {
-    assign_data_nm(
+    .assign_data_nm(
       .data = .data,
       .data_nm = .data_nm,
       env = rlang::env_parent(env_eval)
     )
-
     obj_out <- eval_rds(
       fn_or_call = fn_or_call,
       env_eval = env_eval
     )
   }
 
-  saveRDS(
-    object = obj_out,
-    file = filename
-  )
+  .save_rds_atomic(obj_out, filename)
 
-  if (test) {
-    .test_rds_eval(
-      test = test,
-      filename = filename,
-      message_size = message_size
-    )
+  if (isTRUE(test)) {
+    .test_rds_eval(filename = filename, message_size = message_size)
   }
 
-  if (!return_obj) {
+  if (!isTRUE(return_obj)) {
     return(filename)
   }
-
   obj_out
 }
 
+#' @title Evaluate a function or call in an isolated saver environment
+#'
+#' @param fn_or_call Function or call to evaluate.
+#' @param env_eval Environment created by `save_rds_eval()`.
+#'
+#' @return Result of evaluating `fn_or_call`.
+#' @export
+eval_rds <- function(fn_or_call, env_eval) {
+  if (is.function(fn_or_call)) {
+    param_nms <- unique(c(
+      ls(envir = parent.env(env_eval), all.names = TRUE),
+      ls(envir = env_eval, all.names = TRUE)
+    ))
+    args <- stats::setNames(
+      lapply(param_nms, rlang::sym),
+      param_nms
+    )
+    call_expr <- rlang::call2(fn_or_call, !!!args)
+    return(eval(call_expr, envir = env_eval))
+  }
+  eval(expr = fn_or_call, envir = env_eval)
+}
 
-
-#' @title Test whether object can be loaded and its size
-.test_rds_eval <- function(test,
-                           filename,
-                           message_size) {
-
-  if (!test) {
-    return(invisible(TRUE))
+#' @title Load an RDS object saved with `save_rds_eval()`
+#'
+#' @description
+#' Loads an `.rds` file. If it contains an unevaluated `saver_uneval` recipe,
+#' resolves `.data` (if provided) and evaluates it before returning.
+#'
+#' @param filename Character. File name (`.rds` appended if absent).
+#' @param dir_save Optional character directory path.
+#'
+#' @return The loaded (and if needed, evaluated) R object.
+#' @export
+load_rds_eval <- function(filename, dir_save = NULL) {
+  if (missing(filename) || !is.character(filename) || length(filename) != 1L || !nzchar(filename)) {
+    stop("`filename` must be a single non-empty character string.", call. = FALSE)
   }
 
-  obj_test <- try(
-    load_rds_eval(
-      filename = filename
-    ),
-    silent = TRUE
+  filename <- .resolve_rds_path(filename, dir_save = dir_save, create_dir = FALSE)
+  if (!file.exists(filename)) {
+    stop("RDS file does not exist: ", filename, call. = FALSE)
+  }
+
+  obj_out <- readRDS(filename)
+  if (!inherits(obj_out, "saver_uneval")) {
+    return(obj_out)
+  }
+
+  # Evaluate in a fresh child of the dots environment so repeated loads don't mutate saved env
+  run_env <- new.env(parent = parent.env(obj_out$env_eval))
+  for (nm in ls(envir = obj_out$env_eval, all.names = TRUE)) {
+    assign(nm, get(nm, envir = obj_out$env_eval, inherits = FALSE), envir = run_env)
+  }
+  if (!is.null(obj_out$.data)) {
+    .assign_data_nm(
+      .data = obj_out$.data,
+      .data_nm = obj_out$.data_nm,
+      env = run_env
+    )
+  }
+
+  eval_rds(
+    fn_or_call = obj_out$fn_or_call,
+    env_eval = run_env
   )
-  if (class(obj_test) == "try-error") {
+}
+
+# Internal helpers -------------------------------------------------------------
+
+.resolve_rds_path <- function(filename, dir_save = NULL, create_dir = FALSE) {
+  if (!grepl("\\.rds$", filename, ignore.case = TRUE)) {
+    filename <- paste0(filename, ".rds")
+  }
+  if (!is.null(dir_save)) {
+    if (create_dir && !dir.exists(dir_save)) {
+      dir.create(dir_save, recursive = TRUE, showWarnings = FALSE)
+    }
+    filename <- file.path(dir_save, filename)
+  } else if (create_dir) {
+    parent_dir <- dirname(filename)
+    if (!dir.exists(parent_dir)) {
+      dir.create(parent_dir, recursive = TRUE, showWarnings = FALSE)
+    }
+  }
+  normalizePath(filename, mustWork = FALSE)
+}
+
+.save_rds_atomic <- function(object, filename) {
+  tmp <- tempfile(pattern = ".saver-", tmpdir = dirname(filename), fileext = ".rds")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  saveRDS(object = object, file = tmp)
+  if (!file.rename(tmp, filename)) {
+    stop("Failed to move temporary RDS file into place: ", filename, call. = FALSE)
+  }
+  invisible(filename)
+}
+
+.test_rds_eval <- function(filename, message_size = 1) {
+  obj_test <- try(load_rds_eval(filename = filename), silent = TRUE)
+  if (inherits(obj_test, "try-error")) {
     stop(
-      paste0(
-        "could not evaluate saver_uneval object '",
-        basename(filename), "' (msg: ",
-        attr(obj_test, "condition")$message, ")"
+      sprintf(
+        "Could not evaluate saver_uneval object '%s' (msg: %s)",
+        basename(filename),
+        conditionMessage(attr(obj_test, "condition"))
       ),
       call. = FALSE
     )
-  } else {
-    object_size <- pryr::object_size(obj_test)
-    if (object_size / 1e6 >= message_size) {
-      message(
-        paste0(
-          basename(filename),
-          " is ",
-          round(pryr::object_size(obj_test) / 1e6, 1),
-          "MB"
-        )
-      )
-    }
   }
-
+  size_mb <- as.numeric(utils::object.size(obj_test)) / 1e6
+  if (size_mb >= message_size) {
+    message(sprintf("%s is %.1f MB", basename(filename), size_mb))
+  }
   invisible(TRUE)
 }
 
 .get_nearest_special_env <- function(env) {
-  if (isNamespace(env)) {
+  if (isNamespace(env) || identical(env, .GlobalEnv)) {
     return(env)
   }
-  env_parents_list <- rlang::env_parents(env)
-  ind_nearest_special_env <- min(which(
-    purrr::map_lgl(
-      rlang::env_parents(env),
-      function(x) {
-        env_nm <- attr(x, "name")
-        imports_in_nm <- grepl("imports", env_nm)
-        is_global <- identical(x, .GlobalEnv)
-        is_ns <- isNamespace(x)
-        is_ns || imports_in_nm || is_global
-      }
-    )
-  ))
-  env_parents_list[[ind_nearest_special_env]]
-}
-
-.check_if_in_pkg <- function(fn_or_call) {
-  is_ns_vec <- purrr::map_lgl(
-    .check_if_in_pkg_env(fn_or_call = fn_or_call),
-    isNamespace
+  parents <- rlang::env_parents(env)
+  is_special <- vapply(
+    parents,
+    function(x) {
+      env_nm <- attr(x, "name")
+      if (is.null(env_nm)) env_nm <- ""
+      isNamespace(x) || grepl("imports", env_nm, fixed = TRUE) || identical(x, .GlobalEnv)
+    },
+    logical(1)
   )
-  any(is_ns_vec)
+  idx <- which(is_special)
+  if (!length(idx)) {
+    return(.GlobalEnv)
+  }
+  parents[[idx[[1L]]]]
 }
 
-.check_if_in_pkg_env <- function(fn_or_call) {
-  switch(class(fn_or_call)[1],
-    "function" = rlang::env_parents(environment(fn_or_call)),
-    # "call" = .get_nearest_special_env(
-    #  rlang::caller_env(n = 3)
-    #)
-    "call" = rlang::env_parents(
-      rlang::caller_env(n = 3)
-    )
+.check_if_in_pkg_env <- function(fn_or_call, caller_env) {
+  if (is.function(fn_or_call)) {
+    rlang::env_parents(environment(fn_or_call))
+  } else {
+    rlang::env_parents(caller_env)
+  }
+}
+
+.check_if_in_pkg <- function(fn_or_call, caller_env) {
+  any(vapply(.check_if_in_pkg_env(fn_or_call, caller_env), isNamespace, logical(1)))
+}
+
+.get_parent_env_to_list <- function(fn_or_call, in_pkg, caller_env) {
+  if (!isTRUE(in_pkg)) {
+    return(.GlobalEnv)
+  }
+  if (is.function(fn_or_call)) {
+    .get_nearest_special_env(environment(fn_or_call))
+  } else {
+    .get_nearest_special_env(caller_env)
+  }
+}
+
+.get_env_eval <- function(fn_or_call, p_dots, caller_env) {
+  in_pkg <- .check_if_in_pkg(fn_or_call = fn_or_call, caller_env = caller_env)
+  parent_env_to_list <- .get_parent_env_to_list(
+    fn_or_call = fn_or_call,
+    in_pkg = in_pkg,
+    caller_env = caller_env
   )
-}
-
-.get_parent_env_to_list <- function(fn_or_call,
-                                    in_pkg) {
-  switch(as.character(in_pkg),
-    "FALSE" = .GlobalEnv,
-    "TRUE" = switch(class(fn_or_call)[1],
-      "function" = .get_nearest_special_env(
-        environment(fn_or_call)
-      ),
-      "call" = .get_nearest_special_env(
-        rlang::caller_env(n = 3)
-      )
-    )
-  )
-}
-
-.get_env_eval <- function(fn_or_call, p_dots) {
-  in_pkg <- .check_if_in_pkg(fn_or_call = fn_or_call)
-  parent_env_to_list <-
-    .get_parent_env_to_list(
-      fn_or_call = fn_or_call,
-      in_pkg = in_pkg
-    )
   new.env(
     parent = list2env(
       x = p_dots,
@@ -290,22 +266,16 @@ save_rds_eval <- function(fn_or_call = NULL,
   )
 }
 
-assign_data_nm <- function(.data,
-                           .data_nm,
-                           env) {
-
-  .data <- switch(class(.data)[1],
-    "character" = readRDS(.data),
-    "call" = readRDS(
-      eval(.data, envir = env)
-    ),
+.assign_data_nm <- function(.data, .data_nm, env) {
+  val <- if (is.character(.data) && length(.data) == 1L) {
+    readRDS(.data)
+  } else if (is.call(.data)) {
+    readRDS(eval(.data, envir = env))
+  } else {
     .data
-  )
-
-  if (!is.null(.data)) {
-    assign(.data_nm, value = .data, envir = env)
   }
-
+  if (!is.null(val)) {
+    assign(.data_nm, value = val, envir = env)
+  }
   invisible(TRUE)
-
 }
