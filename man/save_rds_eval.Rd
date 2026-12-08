@@ -2,11 +2,12 @@
 % Please edit documentation in R/save_rds_eval.R
 \name{save_rds_eval}
 \alias{save_rds_eval}
-\title{Save objects as rds without enclosing extra objects}
+\title{Save objects as RDS without enclosing extra calling environments}
 \usage{
 save_rds_eval(
   fn_or_call = NULL,
   .data = NULL,
+  .data_nm = ".data",
   filename,
   dir_save = NULL,
   return_obj = FALSE,
@@ -17,94 +18,39 @@ save_rds_eval(
 )
 }
 \arguments{
-\item{fn_or_call}{function or call.
-Function whose output is the `ggplot` object.}
+\item{fn_or_call}{Function or call to evaluate (or save unevaluated).}
 
-\item{.data}{character, call or any other object 
-(esp. a data frame).
-If the data are large and you wish to
-save merely a pointer to it, then you can 
-either provide a \code{character} or a call
-that evaluates to a character. 
-Both will ultimately represent character paths, 
-that will then be supplied to \code{readRDS}, 
-with the resultant object then provided to the
-function/call with the name \code{.data}. 
-Use a call rather than a character if 
-you want the path to be correct on 
-different computers, e.g. by using \code{here::here()}
-If \code{.data} is not a character or \code{NULL}, then it will
-be attached as is to the environment. If \code{data}
-is  \code{NULL},
-then will not be attached. Default is \code{NULL}.}
+\item{.data}{Optional data object, character path to an \code{.rds} file, or call
+evaluating to a character path to an \code{.rds} file.}
 
-\item{filename}{character.
-File name of output object.
-Note that if it does not end in \code{".rds"}, \code{".rds"} is appended.}
+\item{.data_nm}{Character. Name under which \code{.data} is bound in the
+evaluation environment. Default \code{".data"}.}
 
-\item{dir_save}{character.
-Directory to save to.
-Default is \code{NULL}, in which case the save directory is
-\code{here::here()}.}
+\item{filename}{Character. Target file name (\code{.rds} appended if absent).}
 
-\item{return_obj}{logical.
-If \code{TRUE}, then the output of \code{fn_or_call} is returned.
-Default is \code{FALSE}.}
+\item{dir_save}{Optional character directory path. Created if missing.}
 
-\item{eval}{logical.
-If \code{FALSE}, then \code{fn_or_call}
-is not evaluated even if it is not \code{NULL}.
-Default is \code{TRUE}.}
+\item{return_obj}{Logical. If \code{TRUE}, return the evaluated (or unevaluated)
+object; otherwise return the normalized path to the saved \code{.rds} file.}
 
-\item{test}{logical.
-If \code{FALSE} and \code{eval == FALSE}, then
-\code{load_rds_eval} is run to see if the
-saved object can be used in evaluation without
-returning an error. In particular, this is used
-to check that everything that should be saved
-via \code{...} is saved. Default is \code{FALSE}.}
+\item{eval}{Logical. If \code{TRUE} (default), evaluate \code{fn_or_call} before
+saving; if \code{FALSE}, save an unevaluated \code{saver_uneval} recipe to be evaluated on load.}
 
-\item{message_size}{numeric. If \code{test == TRUE},
-then a message is printed if the size exceeds \code{warning} in MB.
-Default is 1.
-Set to 0 to always message the size if \code{test == TRUE}.}
+\item{test}{Logical. If \code{TRUE}, reload and verify the saved file and warn/
+message if its size exceeds \code{message_size} MB.}
 
-\item{...}{name-value pairs (\code{alist}).
-These are passed to code{fn_or_call} as parameter-argument pairs.}
+\item{message_size}{Numeric. Size threshold in MB when \code{test = TRUE}.}
+
+\item{...}{Named arguments bound in the isolated evaluation environment.}
 }
 \value{
-If \code{return_obj == FALSE}, then \code{invisible(TRUE)}.
-If \code{return_obj == TRUE}, then output type depends on \code{eval}.
-If \code{eval == TRUE}, then the output from
-evaluating \code{fn_or_call}.
-If \code{eval == FALSE}, then
-\code{list(fn_or_call = fn_or_call, p_dots = p_dots)}.
+Normalized path to the saved \code{.rds} file if \code{return_obj = FALSE},
+otherwise the saved object.
 }
 \description{
-Many objects, such as \code{ggplot2::gplot} objects and formulae,
-enclose the \href{https://adv-r.hadley.nz/environments.html#execution-environments}{calling environment}.
-If such objects are saved using \code{saveRDS},
-then the enclosed environments are also saved.
-Therefore this may unintentionally save large objects.
-This function avoids this by evaluating the function in
-the global environment (or a direct child), and objects in
-global environments are not saved when enclosed.
-The outputted object can then be saved without extra unwanted items.
-}
-\details{
-For example, \code{ggplot2::gplot} encloses the
-calling environment in two places: the \code{mapping}
-and \code{plot_env} list elements.
-}
-\examples{
-plot_fn <- function() {
- ggplot(data.frame(x = 1, y = 1), aes(x,y)) + geom_point()
-}
-save_rds(plot_fn,
-         "example.rds",
-         return_obj = TRUE)
-p <- readRDS("example.rds")
-p
-pryr::object_size(p)
-
+Objects such as \code{ggplot2} plots and formulae enclose their calling
+environment. Evaluating inside an isolated child of \code{.GlobalEnv} (or the
+nearest package namespace) prevents large unrelated objects from being
+serialized alongside the result. Writes are performed atomically via a
+temporary file in the destination directory.
 }

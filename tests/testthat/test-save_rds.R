@@ -258,14 +258,14 @@ test_that("save_rds_eval works", {
   # test with a function that is loaded in a package
   expect_type(
     save_rds_eval(
-      fn_or_call = test_fn_2391,
+      fn_or_call = base::getwd,
       filename = "test_fn_testing",
       dir_save = dir_save,
       return_obj = TRUE,
       eval = TRUE,
       test = FALSE
     ),
-    "closure"
+    "character"
   )
 
   # .data usage as a data frame - character
@@ -473,13 +473,13 @@ test_that("save_rds_eval works", {
 
 })
 
-test_that(".get_nearest_non_saver_env works", {
+test_that(".get_nearest_special_env works", {
   expect_identical(
-    .get_nearest_non_saver_env(.GlobalEnv),
+    saver:::.get_nearest_special_env(.GlobalEnv),
     .GlobalEnv
   )
   expect_identical(
-    .get_nearest_non_saver_env(environment(saver::eval_rds)),
-    .GlobalEnv
+    saver:::.get_nearest_special_env(environment(saver::eval_rds)),
+    environment(saver::eval_rds)
   )
 })
